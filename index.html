@@ -434,7 +434,7 @@
         localStorage.setItem(LS_PROFILE, JSON.stringify(profile));
         setAuth(true, 'Доступ подтверждён ✓');
         flushQueue();
-        if (profile.records) { loadLists(); loadTech(); maybeSync(); }
+        if (profile.records) { loadLists(); loadStructure(); maybeSync(); }
         if (profile.waybill) loadWaybill(); // данные по автомобилю загружаются сразу при входе
       } else {
         session = null;
@@ -530,28 +530,109 @@
     buildLists(sel.res || '', sel.ps || '', sel.tp || '');
   }
 
-  // ===== «Техническое решение»: список из листа «Справочник» (A2:A) =====
-  const LS_TECH = 'techList';
-  let techList = [];
-  try { techList = JSON.parse(localStorage.getItem(LS_TECH) || '[]'); } catch (e) { techList = []; }
+  // ===== Поля записей описаны на листе «Структура» (подписи, типы, списки, столбцы сохранения) =====
+  const LS_STRUCT = 'structData';
+  let structure = null;   // {sheet, fields: [{k, col, label, type, role, options, step, fmt}]}
+  let structureError = '';
+  try { structure = JSON.parse(localStorage.getItem(LS_STRUCT) || 'null'); } catch (e) { structure = null; }
 
-  async function loadTech() {
+  async function loadStructure() {
     try {
-      const text = await post({ kind: 'refs' });
-      if (text.indexOf('ERR:') === 0) return;
-      const list = JSON.parse(text);
-      if (Array.isArray(list)) { techList = list; localStorage.setItem(LS_TECH, text); }
-    } catch (e) { /* нет сети — остаётся сохранённый список */ }
+      const text = await post({ kind: 'struct' });
+      if (text.indexOf('ERR: AUTH') === 0) { setAuth(false, text.slice(5)); return false; }
+      if (text.indexOf('ERR:') === 0) {
+        structureError = text.replace(/^ERR:\s*(DENIED:\s*)?/, '');
+        return !!structure;
+      }
+      structure = JSON.parse(text);
+      structureError = '';
+      localStorage.setItem(LS_STRUCT, text);
+      return true;
+    } catch (e) { return !!structure; } // нет сети — используется сохранённая структура
   }
 
-  // выпадающий список; значение, которого уже нет в справочнике, остаётся выбранным
-  function techSelectHtml(id, cur) {
-    const c = String(cur === undefined || cur === null ? '' : cur).trim();
-    const list = techList.slice();
-    if (c && list.indexOf(c) < 0) list.unshift(c);
-    return '<select id="' + id + '"><option value="">— не выбрано —</option>' +
-      list.map(function(v) { return '<option value="' + esc(v) + '"' + (v === c ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('') +
-      '</select>';
+  function fieldByRole(role) {
+    return structure ? (structure.fields.find(function(f) { return f.role === role; }) || null) : null;
+  }
+  function rv(r, role) {
+    const f = fieldByRole(role);
+    return f && r && r.v ? String(r.v[f.k] || '') : '';
+  }
+  // дата: «dd.mm.yyyy» <-> «yyyy-mm-dd» (поле выбора даты)
+  function isoFromDisplay(v) {
+    const t = String(v || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+    const m = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(t);
+    if (!m) return '';
+    const y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return y + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  }
+  function displayFromIso(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? m[3] + '.' + m[2] + '.' + m[1] : String(iso || '');
+  }
+  // значения формы -> как показываются в записи (даты dd.mm.yyyy)
+  function dispVals(vals) {
+    const out = {};
+    Object.keys(vals || {}).forEach(function(k) {
+      const f = structure && structure.fields.find(function(x) { return x.k === k; });
+      out[k] = f && f.type === 'date' ? displayFromIso(vals[k]) : vals[k];
+    });
+    return out;
+  }
+
+  // поля, которые не правятся в форме: выбираются списками или ставятся автоматически
+  const LOCKED_ROLES = { res: 1, ps: 1, feeder: 1, tp: 1, user: 1 };
+
+  // поле формы по описанию из «Структуры»; n — номер записи (или «nt» для нового задания)
+  function fieldHtml(f, n, value, locked, onInput) {
+    if (f.type === 'photo') return '';
+    const id = 'fld_' + n + '_' + f.k;
+    const v = value === undefined || value === null ? '' : String(value);
+    const lab = '<label>' + esc(f.label) + '</label>';
+    if (locked) return lab + '<input type="text" id="' + id + '" value="' + esc(v) + '" readonly>';
+    if (f.type === 'list') {
+      const opts = (f.options || []).slice();
+      if (v && opts.indexOf(v) < 0) opts.unshift(v); // значение, которого уже нет в списке, остаётся выбранным
+      return lab + '<select id="' + id + '"><option value="">— не выбрано —</option>' +
+        opts.map(function(o) { return '<option value="' + esc(o) + '"' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') +
+        '</select>';
+    }
+    if (f.type === 'number') {
+      return lab + '<input type="number" inputmode="decimal" step="' + (f.step || 1) + '" id="' + id + '" value="' + esc(v) + '">';
+    }
+    if (f.type === 'date') {
+      return lab + '<input type="date" id="' + id + '" value="' + esc(isoFromDisplay(v)) + '">';
+    }
+    if (f.type === 'geo') {
+      return lab + '<div class="inline"><input type="text" id="' + id + '" value="' + esc(v) + '" readonly>' +
+        '<button type="button" onclick="editGeo(\'' + n + '\', \'' + f.k + '\')">📍</button></div>';
+    }
+    if (f.type === 'barcode') {
+      return lab + '<div class="inline"><input type="text" id="' + id + '" value="' + esc(v) + '" readonly>' +
+        '<button type="button" onclick="editScan(\'' + n + '\', \'' + f.k + '\')">📷</button></div>';
+    }
+    return lab + '<textarea id="' + id + '" class="autogrow" rows="1" oninput="autoGrow(this)' +
+      (onInput ? '; ' + onInput : '') + '">' + esc(v) + '</textarea>';
+  }
+
+  // значения формы по ключам полей (без фото и без заблокированных)
+  function collectVals(n) {
+    const vals = {};
+    if (!structure) return vals;
+    structure.fields.forEach(function(f) {
+      if (f.type === 'photo' || LOCKED_ROLES[f.role]) return;
+      const el = document.getElementById('fld_' + n + '_' + f.k);
+      if (el) vals[f.k] = String(el.value).trim();
+    });
+    return vals;
+  }
+
+  // «Точка для маршрута»: части адреса через запятую + кнопка «Добавить в путевой»
+  function routeBlockHtml(selId, statusId) {
+    return '<label>Точка для маршрута (части адреса через запятую)</label>' +
+      '<div class="inline"><select id="' + selId + '"></select>' +
+      '<button type="button" class="routeAdd" onclick="addToRoute(\'' + selId + '\', \'' + statusId + '\')">Добавить в путевой</button></div>';
   }
 
   async function loadLists() {
@@ -613,7 +694,7 @@
         writeQueue(q);
         if (sent && sent.photoId) photoDel(sent.photoId).then(refreshPhotoBadges).catch(function() {});
         if (sent && sent.kind === 'waybillSave' && profile.waybill) loadWaybill(); // листы из очереди ушли — обновляем данные
-        if (sent && sent.kind === 'edit') markRowSent(sent.row);
+        if (sent && sent.kind === 'edit') markRowSent(sent.n);
         setStatus('Отправлено ✅' + (q.length ? ' (в очереди ещё: ' + q.length + ')' : ''));
         if (q.length) flushQueue();
       } else if (answer.indexOf('ERR: AUTH') === 0) {
@@ -673,7 +754,7 @@
 
           // Режим редактирования: код идёт в форму строки
           if (editScanRow !== null) {
-            const input = document.getElementById('e_code_' + editScanRow);
+            const input = document.getElementById(editScanRow);
             if (input) input.value = code;
             stopScanner();               // заодно сбрасывает editScanRow
             setStatus('Штрихкод добавлен в форму');
@@ -726,22 +807,19 @@
   }
 
   // --- Список записей ---
-  // детали записи: столбцы B–L
-  const DETAIL_KEYS = ['b', 'c', 'd', 'e', 'f', 't', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
-  const ROW_LABELS = ['B (ФИО)', 'C (РЭС)', 'D (ПС)', 'E (№ Фидера)', 'F (№ ТП)',
-    'G (Техническое решение)', 'H (СИП)', 'I (Тип)', 'J (Штрихкод)', 'K (Пломба)', 'L (Геолокация)', 'M (Примечание)', 'N (Фото)'];
-
+  // детали записи: все поля из «Структуры»
   function fillDetails(box, r) {
     box.innerHTML = '';
-    DETAIL_KEYS.forEach(function(k, i) {
+    if (!structure) return;
+    structure.fields.forEach(function(f) {
+      const v = String((r.v && r.v[f.k]) || '');
       const line = document.createElement('div');
       const b = document.createElement('b');
-      b.textContent = ROW_LABELS[i] + ': ';
+      b.textContent = f.label + ': ';
       line.appendChild(b);
-      if (k === 'm') {
+      if (f.type === 'photo') {
         // ссылки на фото: по одной в строке ячейки, показываем как «фото 1 · фото 2»
-        const links = String(r.m === undefined || r.m === null ? '' : r.m).split('\n')
-          .map(function(u) { return u.trim(); }).filter(Boolean);
+        const links = v.split('\n').map(function(u) { return u.trim(); }).filter(Boolean);
         links.forEach(function(u, idx) {
           if (idx) line.appendChild(document.createTextNode(' · '));
           if (/^https:\/\//.test(u)) {
@@ -754,16 +832,18 @@
           }
         });
       } else {
-        line.appendChild(document.createTextNode(String(r[k] === undefined || r[k] === null ? '' : r[k])));
+        line.appendChild(document.createTextNode(v));
       }
       box.appendChild(line);
     });
   }
 
-  // запись считается заполненной, если в любом из столбцов G–L есть значение
+  // запись считается заполненной, если заполнено любое поле, кроме адреса, ФИО, РЭС/ПС/фидера/ТП, сотрудника и фото
   function isFilled(r) {
-    return ['t', 'g', 'h', 'i', 'j', 'k', 'l'].some(function(k) {
-      return r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '';
+    if (!structure || !r.v) return false;
+    const skip = { addr: 1, fio: 1, res: 1, ps: 1, feeder: 1, tp: 1, user: 1 };
+    return structure.fields.some(function(f) {
+      return !skip[f.role] && f.type !== 'photo' && String(r.v[f.k] || '').trim() !== '';
     });
   }
 
@@ -789,12 +869,13 @@
 
   function renderRow(list, r) {
     rowsCache[r.n] = r;
+    if (r.chk === undefined) r.chk = rv(r, 'addr'); // адрес в таблице: по нему сервер сверяет строку при сохранении
     const item = document.createElement('div');
     item.className = 'rowItem' + (isFilled(r) ? ' saved' : '');
 
     const head = document.createElement('div');
     head.className = 'rowHead';
-    head.textContent = String(r.a == null ? '' : r.a).trim() || '(без названия)';
+    head.textContent = rv(r, 'addr').trim() || '(без названия)';
 
     const body = document.createElement('div');
     body.className = 'rowBody';
@@ -882,6 +963,12 @@
       }
     }
     msg.textContent = 'Загрузка…';
+    if (!structure) await loadStructure();
+    if (myReq !== rowsReqId) return;
+    if (!structure) {
+      msg.textContent = 'Не загружена структура полей' + (structureError ? ': ' + structureError : '. Подключитесь к интернету.');
+      return;
+    }
 
     let data = null;
     let offline = false;
@@ -923,13 +1010,10 @@
       return;
     }
     pendingEdits = {};
-    readQueue().forEach(function(e) { if (e.kind === 'edit') pendingEdits[e.row] = e; });
+    readQueue().forEach(function(e) { if (e.kind === 'edit') pendingEdits[e.n] = e; });
     data.rows.forEach(function(r) {
       const e = pendingEdits[r.n];
-      if (e) {
-        if (e.tech !== undefined) r.t = e.tech;
-        r.g = e.sip; r.h = e.tip; r.i = e.code; r.j = e.plomba; r.k = e.geo; r.l = e.note;
-      }
+      if (e) r.v = Object.assign({}, r.v, dispVals(e.vals)); // правки, ещё не ушедшие на сервер
       renderRow(list, r);
     });
     rowsLoaded += data.rows.length;
@@ -946,65 +1030,49 @@
     }
   }
 
-  // --- Редактирование строки ---
+  // --- Редактирование строки: форма строится по «Структуре» ---
   function openEdit(r) {
     const panel = document.getElementById('editPanel_' + r.n);
+    const item = panel.parentNode;
+    if (!structure) {
+      panel.innerHTML = '<div class="saveStatus err">Структура полей не загружена' +
+        (structureError ? ': ' + esc(structureError) : '. Подключитесь к интернету.') + '</div>' +
+        '<button type="button" style="background:#888;" onclick="closeEdit(' + r.n + ')">Закрыть</button>';
+      item.classList.add('editing');
+      document.getElementById('rowsList').classList.add('editMode');
+      return;
+    }
+    const addrF = fieldByRole('addr');
     // при обеих галочках (E и F) — выбор части адреса и добавление её в «Маршрут» путевого
-    const routeBlock = (profile.records && profile.waybill)
-      ? '<label>Точка для маршрута (части адреса через запятую)</label>' +
-        '<div class="inline"><select id="e_route_' + r.n + '"></select>' +
-        '<button type="button" class="routeAdd" onclick="addToRoute(\'e_route_' + r.n + '\', \'saveStatus_' + r.n + '\')">Добавить в путевой</button></div>'
-      : '';
-    panel.innerHTML =
-      '<label>Техническое решение</label>' + techSelectHtml('e_tech_' + r.n, r.t) +
-
-      '<label>СИП (шаг 0,5)</label>' +
-      '<input type="number" step="0.5" id="e_sip_' + r.n + '" value="' + esc(r.g) + '">' +
-
-      '<label>Тип</label>' +
-      '<select id="e_tip_' + r.n + '">' +
-        '<option value="СИП"'   + (r.h === 'СИП'   ? ' selected' : '') + '>СИП</option>' +
-        '<option value="Голый"' + (r.h === 'Голый' ? ' selected' : '') + '>Голый</option>' +
-      '</select>' +
-
-      '<label>Штрихкод или QR код</label>' +
-      '<div class="inline">' +
-        '<input type="text" id="e_code_' + r.n + '" value="' + esc(r.i) + '" readonly>' +
-        '<button type="button" onclick="editScan(' + r.n + ')">📷</button>' +
-      '</div>' +
-
-      '<label>Пломба</label>' +
-      '<textarea id="e_plomba_' + r.n + '" rows="2">' + esc(r.j) + '</textarea>' +
-
-      '<label>Геолокация</label>' +
-      '<div class="inline">' +
-        '<input type="text" id="e_geo_' + r.n + '" value="' + esc(r.k) + '" readonly>' +
-        '<button type="button" onclick="editGeo(' + r.n + ')">📍</button>' +
-      '</div>' +
-
-      '<label>Примечание</label>' +
-      '<textarea id="e_note_' + r.n + '" rows="2">' + esc(r.l) + '</textarea>' +
-
-      routeBlock +
-      '<label>Фото (количество справа)</label>' +
-      '<div class="inline photos">' +
-        '<button type="button" onclick="pickPhoto(' + r.n + ', \'cam\')">📷 Фото</button>' +
-        '<button type="button" onclick="pickPhoto(' + r.n + ', \'gal\')">🖼 Из галереи</button>' +
-        '<input type="text" class="photoCnt" id="e_photos_' + r.n + '" value="' + ((formPhotos[r.n] || []).length) + ' шт." readonly>' +
-        '<button type="button" class="clr" onclick="clearPhotos(' + r.n + ')">✖</button>' +
-      '</div>' +
-
-      '<div class="saveStatus" id="saveStatus_' + r.n + '"></div>' +
+    const routeOn = !!(profile.records && profile.waybill && addrF);
+    let html = '';
+    structure.fields.forEach(function(f) {
+      const onInput = (routeOn && f.k === addrF.k) ? "fillRoutePicker('e_route_" + r.n + "', this.value)" : '';
+      html += fieldHtml(f, r.n, r.v[f.k], !!LOCKED_ROLES[f.role], onInput);
+      if (routeOn && f.k === addrF.k) html += routeBlockHtml('e_route_' + r.n, 'saveStatus_' + r.n);
+    });
+    if (structure.fields.some(function(f) { return f.type === 'photo'; })) {
+      html += '<label>Фото (количество справа)</label>' +
+        '<div class="inline photos">' +
+          '<button type="button" onclick="pickPhoto(' + r.n + ', \'cam\')">📷 Фото</button>' +
+          '<button type="button" onclick="pickPhoto(' + r.n + ', \'gal\')">🖼 Из галереи</button>' +
+          '<input type="text" class="photoCnt" id="e_photos_' + r.n + '" value="' + ((formPhotos[r.n] || []).length) + ' шт." readonly>' +
+          '<button type="button" class="clr" onclick="clearPhotos(' + r.n + ')">✖</button>' +
+        '</div>';
+    }
+    html += '<div class="saveStatus" id="saveStatus_' + r.n + '"></div>' +
       '<div style="margin-top:4px;">' +
         '<button type="button" onclick="saveEdit(' + r.n + ')">Сохранить</button>' +
         '<button type="button" style="background:#888;" onclick="closeEdit(' + r.n + ')">Отмена</button>' +
       '</div>';
-    if (routeBlock) fillRoutePicker('e_route_' + r.n, r.a);
+    panel.innerHTML = html;
+    if (routeOn) fillRoutePicker('e_route_' + r.n, r.v[addrF.k]);
     const st = document.getElementById('rowStatus_' + r.n);
     if (st) st.textContent = '';
-    panel.parentNode.classList.add('editing');
+    item.classList.add('editing');
     document.getElementById('rowsList').classList.add('editMode'); // остальные записи скрыты
-    panel.parentNode.scrollIntoView({ block: 'start' });
+    panel.querySelectorAll('textarea.autogrow').forEach(autoGrow);
+    item.scrollIntoView({ block: 'start' });
   }
 
   function closeEdit(n) {
@@ -1013,29 +1081,30 @@
     document.getElementById('rowsList').classList.remove('editMode'); // остальные записи снова видны
   }
 
-  function editScan(n) {
+  function editScan(n, k) {
     if (scanning) stopScanner();
-    editScanRow = n;               // ставим после stopScanner, он сбрасывает значение
+    editScanRow = 'fld_' + n + '_' + k; // поле формы, в которое попадёт код (ставим после stopScanner, он сбрасывает значение)
     setStatus('Отсканируйте штрихкод…');
     toggleScanner();
   }
 
-  function editGeo(n) {
+  function editGeo(n, k) {
     setStatus('Определяю координаты…');
     getGeo().then(function(geo) {
-      document.getElementById('e_geo_' + n).value = geo || 'нет координат';
+      const el = document.getElementById('fld_' + n + '_' + k);
+      if (el) el.value = geo || 'нет координат';
       setStatus('');
     });
   }
 
-  // правка стоит в очереди на телефоне; у одной строки хранится только последняя
+  // правка стоит в очереди на телефоне; у одной записи хранится только последняя
   function queueEdit(p) {
-    const q = readQueue().filter(function(e) { return !(e.kind === 'edit' && e.row === p.row); });
+    const q = readQueue().filter(function(e) { return !(e.kind === 'edit' && e.n === p.n); });
     q.push(makeEntry('edit', p));
     writeQueue(q);
   }
   function dropQueuedEdit(n) {
-    writeQueue(readQueue().filter(function(e) { return !(e.kind === 'edit' && e.row === n); }));
+    writeQueue(readQueue().filter(function(e) { return !(e.kind === 'edit' && e.n === n); }));
   }
   function markRowSent(n) {
     const st = document.getElementById('rowStatus_' + n);
@@ -1045,22 +1114,24 @@
   // применяем правку к данным в памяти и к экрану (форму закрываем, список не перезагружаем)
   function applyEditLocally(n, p, text, pending, closeDelay) {
     const r = rowsCache[n];
-    if (r) {
-      r.t = p.tech;
-      r.g = p.sip;    r.h = p.tip;  r.i = p.code;
-      r.j = p.plomba; r.k = p.geo;  r.l = p.note;
-    }
-    snapPatch(n, { t: p.tech, g: p.sip, h: p.tip, i: p.code, j: p.plomba, k: p.geo, l: p.note });
+    const disp = dispVals(p.vals);
+    if (r) r.v = Object.assign({}, r.v, disp);
+    snapPatch(n, function(rec) { return { v: Object.assign({}, rec.v, disp) }; });
     if (closeDelay) setTimeout(function() { closeEdit(n); }, closeDelay);
     else closeEdit(n);
     const det = document.getElementById('details_' + n);
-    if (det && r) fillDetails(det, r);
+    if (det && r) {
+      fillDetails(det, r);
+      const item = det.closest('.rowItem');
+      const head = item && item.querySelector('.rowHead');
+      if (head) head.textContent = rv(r, 'addr').trim() || '(без названия)'; // адрес мог измениться
+    }
     const st = document.getElementById('rowStatus_' + n);
     if (st) {
       st.textContent = text;
       st.classList.toggle('pending', !!pending);
-      const item = st.parentNode && st.parentNode.parentNode;
-      if (item) item.classList.toggle('saved', !r || isFilled(r));
+      const item2 = st.parentNode && st.parentNode.parentNode;
+      if (item2) item2.classList.toggle('saved', !r || isFilled(r));
     }
   }
 
@@ -1082,16 +1153,15 @@
   }
 
   async function saveEdit(n) {
+    const r = rowsCache[n];
+    if (!r || !structure) { setSaveStatus(n, 'Структура полей не загружена', true); return; }
+    const addrF = fieldByRole('addr');
     const p = {
-      row: n,
-      savedDate: todayStr(), // дата сохранения (на телефоне) -> столбец O листа «Данные»
-      tech:   document.getElementById('e_tech_' + n).value,
-      sip:    document.getElementById('e_sip_' + n).value,
-      tip:    document.getElementById('e_tip_' + n).value,
-      code:   document.getElementById('e_code_' + n).value.trim(),
-      plomba: document.getElementById('e_plomba_' + n).value.trim(),
-      geo:    document.getElementById('e_geo_' + n).value.trim(),
-      note:   document.getElementById('e_note_' + n).value.trim()
+      row: r.t,                 // строка записи в листе сохранения
+      n: n,                     // запись в списке
+      chk: r.chk || '',         // адрес записи в таблице: сервер сверяет им строку перед записью
+      savedDate: todayStr(),
+      vals: collectVals(n)
     };
     if (!authOk) { setSaveStatus(n, 'Нет доступа', true); return; }
     setSaveStatus(n, 'Сохраняю…');
@@ -1110,18 +1180,13 @@
     }
 
     if (answer.indexOf('ERR: AUTH') === 0) { setAuth(false, answer.slice(5)); return; }
-
-    // принимаем и «OK», и старый JSON-ответ {"ok":true}
-    let saved = answer.indexOf('OK') === 0;
-    if (!saved) {
-      try { saved = JSON.parse(answer).ok === true; } catch (e) {}
-    }
-    if (!saved) {
-      setSaveStatus(n, 'Ошибка сохранения: ' + answer, true);
+    if (answer.indexOf('OK') !== 0) {
+      setSaveStatus(n, 'Ошибка сохранения: ' + answer.replace(/^ERR:\s*(DENIED:\s*)?/, ''), true);
       setEditBusy(n, false);
       return;
     }
-    dropQueuedEdit(n); // более старая правка этой строки из очереди больше не нужна
+    dropQueuedEdit(n); // более старая правка этой записи из очереди больше не нужна
+    if (addrF && p.vals[addrF.k] !== undefined) r.chk = p.vals[addrF.k]; // новый адрес теперь и в таблице
     setSaveStatus(n, 'Сохранено ✓', 'ok');
     applyEditLocally(n, p, 'Сохранено ✓', false, 900); // форма закроется через 0,9 с
     await commitPhotos(n);
@@ -1315,7 +1380,8 @@
     if (!list.length) return;
     try {
       for (let i = 0; i < list.length; i++) {
-        await photoPut({ id: newPhotoId(), row: n, blob: list[i], createdAt: Date.now() });
+        const rr = rowsCache[n] || {};
+        await photoPut({ id: newPhotoId(), row: n, t: rr.t || n, chk: rr.chk || '', blob: list[i], createdAt: Date.now() });
       }
       delete formPhotos[n];
     } catch (e) {
@@ -1343,7 +1409,7 @@
           };
           answer = await post(rec.type === 'check'
             ? Object.assign({ kind: 'checkphoto' }, rec.meta, body)   // фото чека («Путевые»)
-            : Object.assign({ kind: 'photo', row: rec.row }, body));   // фото записи
+            : Object.assign({ kind: 'photo', row: rec.t || rec.row, chk: rec.chk || '' }, body));   // фото записи
         } catch (e) {
           setStatus('Нет сети — фото остались на телефоне.');
           if (rec.type === 'check') wbPhotoStatus('⏳ Нет сети — фото чека ждут отправки.', 'wait');
@@ -1373,22 +1439,26 @@
     refreshPhotoBadges();
   }
 
-  // новая ссылка сразу появляется в деталях записи
   function addLinkLocally(row, url) {
-    if (!url) return;
+    if (!url || !structure) return;
+    const pf = structure.fields.find(function(f) { return f.type === 'photo'; });
+    if (!pf) return;
+    const merge = function(cur) {
+      const c = String(cur || '');
+      return c.split('\n').indexOf(url) >= 0 ? c : (c ? c + '\n' + url : url);
+    };
     const r = rowsCache[row];
     if (r) {
-      const cur = String(r.m === undefined || r.m === null ? '' : r.m);
-      if (cur.split('\n').indexOf(url) < 0) {
-        r.m = cur ? cur + '\n' + url : url;
-        const det = document.getElementById('details_' + row);
-        if (det) fillDetails(det, r);
-      }
+      r.v = Object.assign({}, r.v);
+      r.v[pf.k] = merge(r.v[pf.k]);
+      const det = document.getElementById('details_' + row);
+      if (det) fillDetails(det, r);
     }
     // и в локальную копию записей (не дублируя ссылку)
     snapPatch(row, function(rec) {
-      const cur = String(rec.m === undefined || rec.m === null ? '' : rec.m);
-      return cur.split('\n').indexOf(url) >= 0 ? {} : { m: cur ? cur + '\n' + url : url };
+      const v = Object.assign({}, rec.v);
+      v[pf.k] = merge(v[pf.k]);
+      return { v: v };
     });
   }
 
@@ -1418,7 +1488,7 @@
 
   // ===== Офлайн-данные: копия записей на телефоне (IndexedDB), чтобы список и поиск работали без интернета =====
   const SYNC_MAX_AGE = 6 * 3600 * 1000; // автообновление копии, если ей больше 6 часов
-  const SNAP_VER = 2;                   // версия раскладки столбцов (добавлено «Техническое решение»)
+  const SNAP_VER = 3;                   // версия формата записей (поля по «Структуре»)
   let localRows = null;                 // копия в памяти на время работы приложения
   let syncing = false;
 
@@ -1488,20 +1558,25 @@
     return localRows;
   }
 
-  // та же логика отбора, что и на сервере: РЭС = C, «ПС Фидер» = D + E, № ТП = F, поиск по A–L
   async function localRowsPage(q, res, ps, tp, offset) {
     const all = await getLocalRows();
-    if (!all.length) return null;
+    if (!all.length || !structure) return null;
+    const kRes = fieldByRole('res'), kPs = fieldByRole('ps'), kFd = fieldByRole('feeder'), kTp = fieldByRole('tp');
+    const hay = structure.fields.filter(function(f) { return f.type !== 'photo'; });
     const nRes = normKey(res), nPs = normKey(ps), nTp = normKey(tp);
     const words = normKey(q).split(' ').filter(Boolean);
     const matched = all.filter(function(r) {
+      const v = r.v;
+      if (!v) return false; // запись в старом формате (до обновления): ждёт повторной загрузки
       if (!r._k) {
-        r._k = [normKey(r.c), normKey(r.d + ' ' + r.e), normKey(r.f),
-                normKey([r.a, r.b, r.c, r.d, r.e, r.f, r.t, r.g, r.h, r.i, r.j, r.k, r.l].join(' '))];
+        r._k = [normKey(kRes ? v[kRes.k] : ''),
+                normKey((kPs ? v[kPs.k] || '' : '') + ' ' + (kFd ? v[kFd.k] || '' : '')),
+                normKey(kTp ? v[kTp.k] : ''),
+                normKey(hay.map(function(f) { return v[f.k] || ''; }).join(' '))];
       }
-      if (nRes && r._k[0] !== nRes) return false;
-      if (nPs && r._k[1] !== nPs) return false;
-      if (nTp && r._k[2] !== nTp) return false;
+      if (nRes && kRes && r._k[0] !== nRes) return false;
+      if (nPs && kPs && r._k[1] !== nPs) return false;
+      if (nTp && kTp && r._k[2] !== nTp) return false;
       for (let i = 0; i < words.length; i++) {
         if (r._k[3].indexOf(words[i]) < 0) return false;
       }
@@ -1907,46 +1982,43 @@
   function openNewTask() {
     const res = val('selRes'), psf = val('selPs'), tp = val('selTp');
     if (!tp) return;
+    const panel = document.getElementById('newTaskPanel');
+    if (!structure) {
+      panel.innerHTML = '<div class="saveStatus err">Структура полей не загружена' +
+        (structureError ? ': ' + esc(structureError) : '. Подключитесь к интернету.') + '</div>' +
+        '<button type="button" style="background:#888;" onclick="closeNewTask()">Закрыть</button>';
+      document.getElementById('newTaskBox').classList.add('open');
+      return;
+    }
     const p = psFeederParts(res, psf, tp);
-    document.getElementById('newTaskPanel').innerHTML =
-      '<label>РЭС</label><input type="text" id="nt_res" value="' + esc(res) + '" readonly>' +
-      '<label>ПС</label><input type="text" id="nt_ps" value="' + esc(p.ps) + '" readonly>' +
-      '<label>№ Фидера</label><input type="text" id="nt_feeder" value="' + esc(p.feeder) + '" readonly>' +
-      '<label>№ ТП</label><input type="text" id="nt_tp" value="' + esc(tp) + '" readonly>' +
-
-      '<label>Адрес абонента (выберите из списка этой ТП или введите свой)</label>' +
-      '<select id="nt_addrSel" onchange="ntPickAddr(this)"><option value="">Загрузка списка адресов…</option></select>' +
-      '<textarea id="nt_addr" class="autogrow" rows="1" oninput="autoGrow(this); ntAddrChanged()" placeholder="Выбранный адрес можно отредактировать"></textarea>' +
-      ((profile.records && profile.waybill)
-        ? '<label>Точка для маршрута (части адреса через запятую)</label>' +
-          '<div class="inline"><select id="nt_routeSel"></select>' +
-          '<button type="button" class="routeAdd" onclick="addToRoute(\'nt_routeSel\', \'nt_status\')">Добавить в путевой</button></div>'
-        : '') +
-      '<label>ФИО абонента</label><input type="text" id="nt_fio">' +
-
-      '<label>Техническое решение</label>' + techSelectHtml('nt_tech', '') +
-      '<label>СИП (шаг 0,5)</label><input type="number" step="0.5" id="nt_sip">' +
-      '<label>Тип</label><select id="nt_tip"><option value=""></option>' +
-        '<option value="СИП">СИП</option><option value="Голый">Голый</option></select>' +
-      '<label>Штрихкод или QR код</label>' +
-      '<div class="inline"><input type="text" id="e_code_nt" readonly>' +
-        '<button type="button" onclick="editScan(\'nt\')">📷</button></div>' +
-      '<label>Пломба</label><textarea id="nt_plomba" rows="2"></textarea>' +
-      '<label>Геолокация</label>' +
-      '<div class="inline"><input type="text" id="e_geo_nt" readonly>' +
-        '<button type="button" onclick="editGeo(\'nt\')">📍</button></div>' +
-      '<label>Примечание</label><textarea id="nt_note" rows="2"></textarea>' +
-
-      '<div class="saveStatus" id="nt_status"></div>' +
+    // РЭС, ПС, фидер и ТП берутся из выбранных списков, «Сотрудник» — текущий пользователь
+    const pre = { res: res, ps: p.ps, feeder: p.feeder, tp: tp, user: profile.fio || '' };
+    const addrF = fieldByRole('addr');
+    const routeOn = !!(profile.records && profile.waybill && addrF);
+    let html = '';
+    structure.fields.forEach(function(f) {
+      if (f.type === 'photo') return;
+      if (f.role && pre[f.role] !== undefined) { html += fieldHtml(f, 'nt', pre[f.role], true); return; }
+      if (addrF && f.k === addrF.k) {
+        html += '<label>' + esc(f.label) + ' (выберите из списка этой ТП или введите свой)</label>' +
+          '<select id="nt_addrSel" onchange="ntPickAddr(this)"><option value="">Загрузка списка адресов…</option></select>' +
+          '<textarea id="fld_nt_' + f.k + '" class="autogrow" rows="1" oninput="autoGrow(this); ntAddrChanged()" placeholder="Выбранный адрес можно отредактировать"></textarea>' +
+          (routeOn ? routeBlockHtml('nt_routeSel', 'nt_status') : '');
+        return;
+      }
+      html += fieldHtml(f, 'nt', '', false);
+    });
+    html += '<div class="saveStatus" id="nt_status"></div>' +
       '<div style="margin-top:4px;">' +
         '<button type="button" onclick="createTask()">Создать</button>' +
         '<button type="button" style="background:#888;" onclick="closeNewTask()">Отмена</button>' +
       '</div>';
+    panel.innerHTML = html;
     document.getElementById('newTaskBox').classList.add('open');
     document.getElementById('rowsList').classList.add('editMode'); // остальные записи на время скрыты
-    autoGrow(document.getElementById('nt_addr'));
+    panel.querySelectorAll('textarea.autogrow').forEach(autoGrow);
     loadAddresses(res, psf, tp);
-    document.getElementById('newTaskPanel').scrollIntoView({ block: 'start' });
+    panel.scrollIntoView({ block: 'start' });
   }
 
   // поле растёт вместе с текстом (слова переносятся)
@@ -2207,7 +2279,9 @@
   }
 
   function ntAddrChanged() {
-    fillRoutePicker('nt_routeSel', document.getElementById('nt_addr').value);
+    const a = fieldByRole('addr');
+    const t = a && document.getElementById('fld_nt_' + a.k);
+    if (t) fillRoutePicker('nt_routeSel', t.value);
   }
 
   // маршрут накапливается в течение работы (кнопка «Добавить в путевой» в записях) и не теряется при перезапуске приложения
@@ -2239,7 +2313,9 @@
   // выбранный в списке адрес копируется в поле ниже, где его можно отредактировать
   function ntPickAddr(sel) {
     if (!sel.value) return;
-    const t = document.getElementById('nt_addr');
+    const a = fieldByRole('addr');
+    const t = a && document.getElementById('fld_nt_' + a.k);
+    if (!t) return;
     t.value = sel.value;
     t.classList.remove('invalid');
     autoGrow(t);
@@ -2262,15 +2338,21 @@
       } catch (e) { list = null; }
     }
     if (!Array.isArray(list)) {
+      const a = fieldByRole('addr'), fr = fieldByRole('res'), fp = fieldByRole('ps'), ff = fieldByRole('feeder'), ft = fieldByRole('tp');
       const nres = normKey(res), nps = normKey(psf), ntp = normKey(tp), seen = {};
       list = [];
-      (await getLocalRows()).forEach(function(r) {
-        const a = String(r.a === undefined || r.a === null ? '' : r.a).trim();
-        if (!a || seen[a]) return;
-        if (normKey(r.c) !== nres || normKey(r.d + ' ' + r.e) !== nps || normKey(r.f) !== ntp) return;
-        seen[a] = true;
-        list.push(a);
-      });
+      if (a) {
+        (await getLocalRows()).forEach(function(r) {
+          const v = r.v || {};
+          const addr = String(v[a.k] || '').trim();
+          if (!addr || seen[addr]) return;
+          if (fr && normKey(v[fr.k]) !== nres) return;
+          if (fp && normKey((v[fp.k] || '') + ' ' + (ff ? v[ff.k] || '' : '')) !== nps) return;
+          if (ft && normKey(v[ft.k]) !== ntp) return;
+          seen[addr] = true;
+          list.push(addr);
+        });
+      }
       list.sort(function(x, y) { return x.localeCompare(y, 'ru'); });
     }
     const cur = document.getElementById('nt_addrSel');
@@ -2296,26 +2378,27 @@
   }
 
   async function createTask() {
-    const g = function(id) { return document.getElementById(id).value; };
     const st = document.getElementById('nt_status');
     const say = function(text, kind) { st.textContent = text; st.className = 'saveStatus' + (kind ? ' ' + kind : ''); };
-    const addrEl = document.getElementById('nt_addr');
-    addrEl.classList.remove('invalid');
-    if (!addrEl.value.trim()) {
+    if (!structure) { say('Структура полей не загружена', 'err'); return; }
+    const addrF = fieldByRole('addr');
+    const addrEl = addrF && document.getElementById('fld_nt_' + addrF.k);
+    if (addrEl) addrEl.classList.remove('invalid');
+    if (addrEl && !addrEl.value.trim()) {
       addrEl.classList.add('invalid');
-      say('Заполните адрес абонента', 'err');
+      say('Заполните поле «' + addrF.label + '»', 'err');
       return;
     }
     if (!authOk) { say('Нет доступа', 'err'); return; }
 
-    const f = {
-      addr: addrEl.value.trim(), fio: g('nt_fio').trim(),
-      res: g('nt_res'), ps: g('nt_ps'), feeder: g('nt_feeder'), tp: g('nt_tp'),
-      tech: g('nt_tech'), sip: g('nt_sip'), tip: g('nt_tip'), code: g('e_code_nt').trim(),
-      plomba: g('nt_plomba').trim(), geo: g('e_geo_nt').trim(), note: g('nt_note').trim(),
-      savedDate: todayStr()
-    };
-    const entry = makeEntry('create', f);
+    // значения всех полей формы (РЭС, ПС, фидер и ТП уже подставлены из списков)
+    const vals = {};
+    structure.fields.forEach(function(f) {
+      if (f.type === 'photo') return;
+      const el = document.getElementById('fld_nt_' + f.k);
+      if (el) vals[f.k] = String(el.value).trim();
+    });
+    const entry = makeEntry('create', { vals: vals, savedDate: todayStr() });
     const buttons = document.getElementById('newTaskPanel').querySelectorAll('button');
     const busy = function(b) { buttons.forEach(function(x) { x.disabled = b; }); };
     busy(true);
@@ -2343,8 +2426,10 @@
     // создано: показываем новое задание первым в списке и добавляем в копию записей на телефоне
     const row = parseInt(answer.slice(2), 10);
     if (row) {
-      const r = { n: row, a: f.addr, b: f.fio, c: f.res, d: f.ps, e: f.feeder, f: f.tp,
-                  t: f.tech, g: f.sip, h: f.tip, i: f.code, j: f.plomba, k: f.geo, l: f.note, m: '' };
+      const v = dispVals(vals);
+      const uf = fieldByRole('user');
+      if (uf) v[uf.k] = profile.fio || '';
+      const r = { n: row, t: row, v: v };
       const list = document.getElementById('rowsList');
       renderRow(list, r);
       const det = document.getElementById('details_' + row);
@@ -2401,13 +2486,17 @@
   // привязка подписки этого устройства к сотруднику (вызывается при входе, при выдаче разрешения и при появлении подписки)
   function pushLink() {
     if (!ONESIGNAL_APP_ID || !window.OneSignalDeferred || !pushName) return;
-    const id = pushUserId(pushName);
-    window.OneSignalDeferred.push(function(OneSignal) { OneSignal.login(id); });
+    try {
+      const id = pushUserId(pushName);
+      window.OneSignalDeferred.push(function(OneSignal) { OneSignal.login(id); });
+    } catch (e) {}
   }
   function pushLogin(name) {
-    if (pushName !== name) pushOptInLinked = false;
-    pushName = name;
-    pushLink();
+    try {
+      if (pushName !== name) pushOptInLinked = false;
+      pushName = name;
+      pushLink();
+    } catch (e) { /* уведомления не работают — приложение продолжает работать */ }
   }
   function pushLogout() {
     pushName = '';
