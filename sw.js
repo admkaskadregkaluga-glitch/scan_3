@@ -2,7 +2,7 @@
 // Если не получилось загрузить (нет сети при установке), приложение работает как обычно.
 try { importScripts('https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js'); } catch (e) {}
 
-const CACHE = 'scanner-v45'; // менять при каждом обновлении index.html
+const CACHE = 'scanner-v46'; // менять при каждом обновлении index.html
 
 const ASSETS = [
   './',
