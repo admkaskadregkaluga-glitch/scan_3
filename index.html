@@ -301,7 +301,7 @@
   </div>
 
 <script>
-  const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzRq5GLDeuXx3cA9a_zNzlpCI35LLfJlKL3MY5pYdNwy_I3IjemZ0IAML1sAg1SWycNhQ/exec';
+  const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz4KiJWQ2BNRBY1CisOLys0KVd69wipnaWw3o4-TKgnf2adMblMi1iEtLpHcNA2G22vFA/exec';
   const SECRET_KEY = 'мой-секрет-123';
   const ONESIGNAL_APP_ID = '88b42838-0d60-4db4-ab1c-cfe94b864197'; // App ID из OneSignal для push-уведомлений (пусто — уведомления выключены)
 
@@ -553,6 +553,25 @@
 
   function fieldByRole(role) {
     return structure ? (structure.fields.find(function(f) { return f.role === role; }) || null) : null;
+  }
+  // поле адреса: по подписи, а если такого нет — первое поле «Структуры» (так же делает сервер)
+  function addrField() {
+    return fieldByRole('addr') || (structure ? (structure.fields.find(function(f) { return f.type !== 'photo'; }) || null) : null);
+  }
+  // заголовок записи: адрес, а если он пуст — первое заполненное поле
+  function recordTitle(r) {
+    if (!r || !r.v) return '';
+    const a = addrField();
+    let t = a ? String(r.v[a.k] || '').trim() : '';
+    if (!t && structure) {
+      for (let i = 0; i < structure.fields.length; i++) {
+        const f = structure.fields[i];
+        if (f.type === 'photo' || LOCKED_ROLES[f.role]) continue;
+        const v = String(r.v[f.k] || '').trim();
+        if (v) { t = v; break; }
+      }
+    }
+    return t;
   }
   function rv(r, role) {
     const f = fieldByRole(role);
@@ -869,13 +888,13 @@
 
   function renderRow(list, r) {
     rowsCache[r.n] = r;
-    if (r.chk === undefined) r.chk = rv(r, 'addr'); // адрес в таблице: по нему сервер сверяет строку при сохранении
+    if (r.chk === undefined) { const af = addrField(); r.chk = af && r.v ? String(r.v[af.k] || '') : ''; } // адрес в таблице: по нему сервер сверяет строку при сохранении
     const item = document.createElement('div');
     item.className = 'rowItem' + (isFilled(r) ? ' saved' : '');
 
     const head = document.createElement('div');
     head.className = 'rowHead';
-    head.textContent = rv(r, 'addr').trim() || '(без названия)';
+    head.textContent = recordTitle(r) || '(без названия)';
 
     const body = document.createElement('div');
     body.className = 'rowBody';
@@ -1006,7 +1025,8 @@
     rowsTotal = data.total;
     lastRowsKey = selKey; // список построен для этого выбора
     if (!data.rows.length && !more) {
-      msg.textContent = (offline ? 'Без интернета: ' : '') + 'по запросу «' + descr + '» записей нет';
+      msg.textContent = (offline ? 'Без интернета: ' : '') + 'по запросу «' + descr + '» записей нет' +
+        (data.info ? ' (в «Структура_Данные» строк с адресом: ' + data.info.dataRows + ')' : '');
       return;
     }
     pendingEdits = {};
@@ -1042,7 +1062,7 @@
       document.getElementById('rowsList').classList.add('editMode');
       return;
     }
-    const addrF = fieldByRole('addr');
+    const addrF = addrField();
     // при обеих галочках (E и F) — выбор части адреса и добавление её в «Маршрут» путевого
     const routeOn = !!(profile.records && profile.waybill && addrF);
     let html = '';
@@ -1124,7 +1144,7 @@
       fillDetails(det, r);
       const item = det.closest('.rowItem');
       const head = item && item.querySelector('.rowHead');
-      if (head) head.textContent = rv(r, 'addr').trim() || '(без названия)'; // адрес мог измениться
+      if (head) head.textContent = recordTitle(r) || '(без названия)'; // адрес мог измениться
     }
     const st = document.getElementById('rowStatus_' + n);
     if (st) {
@@ -1155,7 +1175,7 @@
   async function saveEdit(n) {
     const r = rowsCache[n];
     if (!r || !structure) { setSaveStatus(n, 'Структура полей не загружена', true); return; }
-    const addrF = fieldByRole('addr');
+    const addrF = addrField();
     const p = {
       row: r.t,                 // строка записи в листе сохранения
       n: n,                     // запись в списке
@@ -1993,7 +2013,7 @@
     const p = psFeederParts(res, psf, tp);
     // РЭС, ПС, фидер и ТП берутся из выбранных списков, «Сотрудник» — текущий пользователь
     const pre = { res: res, ps: p.ps, feeder: p.feeder, tp: tp, user: profile.fio || '' };
-    const addrF = fieldByRole('addr');
+    const addrF = addrField();
     const routeOn = !!(profile.records && profile.waybill && addrF);
     let html = '';
     structure.fields.forEach(function(f) {
@@ -2279,7 +2299,7 @@
   }
 
   function ntAddrChanged() {
-    const a = fieldByRole('addr');
+    const a = addrField();
     const t = a && document.getElementById('fld_nt_' + a.k);
     if (t) fillRoutePicker('nt_routeSel', t.value);
   }
@@ -2313,7 +2333,7 @@
   // выбранный в списке адрес копируется в поле ниже, где его можно отредактировать
   function ntPickAddr(sel) {
     if (!sel.value) return;
-    const a = fieldByRole('addr');
+    const a = addrField();
     const t = a && document.getElementById('fld_nt_' + a.k);
     if (!t) return;
     t.value = sel.value;
@@ -2338,7 +2358,7 @@
       } catch (e) { list = null; }
     }
     if (!Array.isArray(list)) {
-      const a = fieldByRole('addr'), fr = fieldByRole('res'), fp = fieldByRole('ps'), ff = fieldByRole('feeder'), ft = fieldByRole('tp');
+      const a = addrField(), fr = fieldByRole('res'), fp = fieldByRole('ps'), ff = fieldByRole('feeder'), ft = fieldByRole('tp');
       const nres = normKey(res), nps = normKey(psf), ntp = normKey(tp), seen = {};
       list = [];
       if (a) {
@@ -2381,7 +2401,7 @@
     const st = document.getElementById('nt_status');
     const say = function(text, kind) { st.textContent = text; st.className = 'saveStatus' + (kind ? ' ' + kind : ''); };
     if (!structure) { say('Структура полей не загружена', 'err'); return; }
-    const addrF = fieldByRole('addr');
+    const addrF = addrField();
     const addrEl = addrF && document.getElementById('fld_nt_' + addrF.k);
     if (addrEl) addrEl.classList.remove('invalid');
     if (addrEl && !addrEl.value.trim()) {
