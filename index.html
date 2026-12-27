@@ -1065,11 +1065,15 @@
     const addrF = addrField();
     // при обеих галочках (E и F) — выбор части адреса и добавление её в «Маршрут» путевого
     const routeOn = !!(profile.records && profile.waybill && addrF);
+    // в форме правки показываются поля начиная со столбца из «Справочник»!A4 (они же и сохраняются)
+    const shown = structure.fields.filter(function(f) { return !structure.editFrom || f.j >= structure.editFrom; });
+    const addrShown = !!(addrF && shown.some(function(f) { return f.k === addrF.k; }));
     let html = '';
-    structure.fields.forEach(function(f) {
-      const onInput = (routeOn && f.k === addrF.k) ? "fillRoutePicker('e_route_" + r.n + "', this.value)" : '';
+    if (routeOn && !addrShown) html += routeBlockHtml('e_route_' + r.n, 'saveStatus_' + r.n); // адрес в форме не показан — подсказки маршрута сверху
+    shown.forEach(function(f) {
+      const onInput = (routeOn && addrShown && f.k === addrF.k) ? "fillRoutePicker('e_route_" + r.n + "', this.value)" : '';
       html += fieldHtml(f, r.n, r.v[f.k], !!LOCKED_ROLES[f.role], onInput);
-      if (routeOn && f.k === addrF.k) html += routeBlockHtml('e_route_' + r.n, 'saveStatus_' + r.n);
+      if (routeOn && addrShown && f.k === addrF.k) html += routeBlockHtml('e_route_' + r.n, 'saveStatus_' + r.n);
     });
     if (structure.fields.some(function(f) { return f.type === 'photo'; })) {
       html += '<label>Фото (количество справа)</label>' +
