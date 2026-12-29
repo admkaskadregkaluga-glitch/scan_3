@@ -116,6 +116,8 @@
   #authBox input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px;
                    border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #authBox button { margin: 0 0 6px; }
+  #filterBox select { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; background: #fff;
+                      border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #authBox textarea { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; font-family: inherit;
                       border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #infoBox label { display: block; font-size: 13px; color: #555; margin: 2px 0 4px; }
@@ -175,6 +177,15 @@
     <a id="logoutLink" href="#" onclick="logout(); return false;">Сменить пользователя</a>
     <a id="notifyLink" href="#" onclick="pushEnable(); return false;">🔔 Включить уведомления</a>
     <div id="pushInfo" style="font-size:12px; color:#777; margin-top:4px;"></div>
+    <div id="filterBox" style="display:none; margin-top:8px;">
+      <select id="filterMode" onchange="onFilterMode()">
+        <option value="tp">Фильтровать по ТП</option>
+        <option value="exec">Фильтровать по Исполнителю</option>
+        <option value="both">Фильтровать по обоим критериям</option>
+      </select>
+      <input type="text" id="execText" placeholder="Исполнитель: ФИО, название организации или слово"
+             autocomplete="off" oninput="onExecText()" style="display:none">
+    </div>
   </div>
 
   <div id="listsBox" style="display:none">
@@ -368,9 +379,9 @@
   function applyProfile() {
     const showRec = authOk && profile.records;
     const showWay = authOk && profile.waybill;
-    document.getElementById('listsBox').style.display = showRec ? '' : 'none';
     document.getElementById('rowsBtn').style.display = showRec ? '' : 'none';
     document.getElementById('waybillBtn').style.display = showWay ? '' : 'none';
+    applyFilterUI();
   }
 
   function parseProfile(answer) {
@@ -866,6 +877,47 @@
     });
   }
 
+  // ===== Режим отбора записей: по ТП / по исполнителю / по обоим критериям =====
+  const LS_FMODE = 'filterMode', LS_FEXEC = 'filterExec';
+
+  function filterMode() {
+    const el = document.getElementById('filterMode');
+    const m = el ? el.value : 'tp';
+    return m === 'exec' || m === 'both' ? m : 'tp';
+  }
+  // текст отбора по исполнителю (действует в режимах «по исполнителю» и «по обоим критериям»)
+  function execFilterText() {
+    if (filterMode() === 'tp') return '';
+    return document.getElementById('execText').value.replace(/\s+/g, ' ').trim();
+  }
+  // отбор, для которого построен список «Записи»: пока он не меняется, список не перезагружается
+  function filterKey() {
+    const tpOn = filterMode() !== 'exec';
+    return JSON.stringify([filterMode(), tpOn ? val('selRes') : '', tpOn ? val('selPs') : '', tpOn ? val('selTp') : '', execFilterText()]);
+  }
+  function applyFilterUI() {
+    const showRec = authOk && profile.records;
+    const mode = filterMode();
+    document.getElementById('filterBox').style.display = showRec ? '' : 'none';
+    document.getElementById('execText').style.display = (showRec && mode !== 'tp') ? '' : 'none';   // поле исполнителя
+    document.getElementById('listsBox').style.display = (showRec && mode !== 'exec') ? '' : 'none'; // списки РЭС / ПС и фидер / ТП
+    updateNewTaskBtn();
+  }
+  function onFilterMode() {
+    try { localStorage.setItem(LS_FMODE, filterMode()); } catch (e) {}
+    applyFilterUI();
+  }
+  function onExecText() {
+    try { localStorage.setItem(LS_FEXEC, document.getElementById('execText').value); } catch (e) {}
+  }
+  function restoreFilter() {
+    try {
+      const m = localStorage.getItem(LS_FMODE);
+      if (m === 'exec' || m === 'both' || m === 'tp') document.getElementById('filterMode').value = m;
+      document.getElementById('execText').value = localStorage.getItem(LS_FEXEC) || '';
+    } catch (e) {}
+  }
+
   function openRowsList() {
     if (!authOk) return;
     refreshSyncInfo();
@@ -873,7 +925,7 @@
     document.getElementById('rowsBox').style.display = 'block';
     // список пересчитывается только при первом входе или если изменился выбор в зависимых списках;
     // иначе показывается уже построенный (со всеми правками и отметками)
-    const key = JSON.stringify([val('selRes'), val('selPs'), val('selTp')]);
+    const key = filterKey();
     if (lastRowsKey !== key) loadRows(false);
   }
   function closeRowsList() {
@@ -956,12 +1008,15 @@
   async function loadRows(more) {
     const msg = document.getElementById('rowsMsg');
     const list = document.getElementById('rowsList');
-    const selRes = val('selRes'), selPs = val('selPs'), selTp = val('selTp');
+    // списки РЭС / ПС и фидер / ТП действуют в режимах «по ТП» и «по обоим критериям», исполнитель — в «по исполнителю» и «по обоим»
+    const tpOn = filterMode() !== 'exec';
+    const selRes = tpOn ? val('selRes') : '', selPs = tpOn ? val('selPs') : '', selTp = tpOn ? val('selTp') : '';
+    const execQ = execFilterText();
     const rawQ = val('rowsSearch').replace(/\s+/g, ' ').trim();
     const q = rawQ.length >= 2 ? rawQ : '';
-    const descr = [[selRes, selPs, selTp].filter(Boolean).join(' › '), q ? '«' + q + '»' : '']
+    const descr = [[selRes, selPs, selTp].filter(Boolean).join(' › '), execQ ? 'исполнитель «' + execQ + '»' : '', q ? '«' + q + '»' : '']
       .filter(Boolean).join(' · ');
-    const selKey = JSON.stringify([selRes, selPs, selTp]);
+    const selKey = filterKey();
     const myReq = ++rowsReqId;
 
     const oldMore = document.getElementById('moreBtn');
@@ -977,7 +1032,9 @@
       rowsTotal = 0;
       // без выбора и без поиска ничего не грузим: все записи сразу на телефон не нужны
       if (!descr) {
-        msg.textContent = 'Выберите РЭС, ПС Фидер или № ТП либо введите текст для поиска (от 2 символов).';
+        msg.textContent = filterMode() === 'exec'
+          ? 'Введите исполнителя (ФИО, организацию или слово) в поле на главной странице либо текст для поиска (от 2 символов).'
+          : 'Выберите РЭС, ПС Фидер или № ТП' + (filterMode() === 'both' ? ' и/или укажите исполнителя' : '') + ' либо введите текст для поиска (от 2 символов).';
         return;
       }
     }
@@ -994,7 +1051,7 @@
     if (navigator.onLine) {
       try {
         const text = await post({
-          kind: 'rows', res: selRes, ps: selPs, tp: selTp, q: q,
+          kind: 'rows', res: selRes, ps: selPs, tp: selTp, exec: execQ, q: q,
           offset: rowsLoaded, limit: PAGE_SIZE
         });
         if (myReq !== rowsReqId) return; // пока шёл запрос, поиск или выбор изменились
@@ -1013,7 +1070,7 @@
     }
     if (!data) {
       offline = true;
-      data = await localRowsPage(q, selRes, selPs, selTp, rowsLoaded);
+      data = await localRowsPage(q, selRes, selPs, selTp, rowsLoaded, execQ);
       if (myReq !== rowsReqId) return;
       if (!data) {
         msg.textContent = 'Нет интернета, а данные для работы без него ещё не загружены. ' +
@@ -1582,13 +1639,15 @@
     return localRows;
   }
 
-  async function localRowsPage(q, res, ps, tp, offset) {
+  async function localRowsPage(q, res, ps, tp, offset, exec) {
     const all = await getLocalRows();
     if (!all.length || !structure) return null;
     const kRes = fieldByRole('res'), kPs = fieldByRole('ps'), kFd = fieldByRole('feeder'), kTp = fieldByRole('tp');
     const hay = structure.fields.filter(function(f) { return f.type !== 'photo'; });
     const nRes = normKey(res), nPs = normKey(ps), nTp = normKey(tp);
     const words = normKey(q).split(' ').filter(Boolean);
+    const eWords = normKey(exec).split(' ').filter(Boolean);
+    const eF = structure.fields.find(function(f) { return f.j === structure.execCol; }) || fieldByRole('user');
     const matched = all.filter(function(r) {
       const v = r.v;
       if (!v) return false; // запись в старом формате (до обновления): ждёт повторной загрузки
@@ -1601,6 +1660,10 @@
       if (nRes && kRes && r._k[0] !== nRes) return false;
       if (nPs && kPs && r._k[1] !== nPs) return false;
       if (nTp && kTp && r._k[2] !== nTp) return false;
+      if (eWords.length && eF) {
+        const ev = normKey(v[eF.k]);
+        for (let i = 0; i < eWords.length; i++) { if (ev.indexOf(eWords[i]) < 0) return false; }
+      }
       for (let i = 0; i < words.length; i++) {
         if (r._k[3].indexOf(words[i]) < 0) return false;
       }
@@ -1998,7 +2061,7 @@
   function updateNewTaskBtn() {
     const box = document.getElementById('newTaskBox');
     if (!box) return;
-    const show = authOk && profile.records && !!val('selTp');
+    const show = authOk && profile.records && filterMode() !== 'exec' && !!val('selTp');
     box.style.display = show ? '' : 'none';
     if (!show) closeNewTask();
   }
@@ -2583,6 +2646,7 @@
 
   pushInit();
   wbRouteRestore();
+  restoreFilter();
   restoreLists();
   initAuth();
 
