@@ -116,6 +116,10 @@
   #authBox input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px;
                    border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #authBox button { margin: 0 0 6px; }
+  #filterSet { border: 1px solid #ccc; border-radius: 8px; padding: 8px 10px 2px; margin: 10px 0; min-width: 0; }
+  #filterSet legend { font-size: 13px; color: #555; padding: 0 6px; }
+  #filterSet input[type=text] { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px;
+                                border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #filterBox select { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; background: #fff;
                       border: 1px solid #ccc; border-radius: 8px; margin-bottom: 8px; }
   #authBox textarea { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; font-family: inherit;
@@ -177,7 +181,11 @@
     <a id="logoutLink" href="#" onclick="logout(); return false;">Сменить пользователя</a>
     <a id="notifyLink" href="#" onclick="pushEnable(); return false;">🔔 Включить уведомления</a>
     <div id="pushInfo" style="font-size:12px; color:#777; margin-top:4px;"></div>
-    <div id="filterBox" style="display:none; margin-top:8px;">
+  </div>
+
+  <fieldset id="filterSet" style="display:none">
+    <legend>Отбор записей</legend>
+    <div id="filterBox">
       <select id="filterMode" onchange="onFilterMode()">
         <option value="tp">Фильтровать по ТП</option>
         <option value="exec">Фильтровать по Исполнителю</option>
@@ -186,13 +194,12 @@
       <input type="text" id="execText" placeholder="Исполнитель: ФИО, название организации или слово"
              autocomplete="off" oninput="onExecText()" style="display:none">
     </div>
-  </div>
-
-  <div id="listsBox" style="display:none">
-    <select id="selRes" onchange="buildLists(val('selRes'), '', '')" disabled></select>
-    <select id="selPs" onchange="buildLists(val('selRes'), val('selPs'), '')" disabled></select>
-    <select id="selTp" onchange="saveSel()" disabled></select>
-  </div>
+    <div id="listsBox" style="display:none">
+      <select id="selRes" onchange="buildLists(val('selRes'), '', '')" disabled></select>
+      <select id="selPs" onchange="buildLists(val('selRes'), val('selPs'), '')" disabled></select>
+      <select id="selTp" onchange="saveSel()" disabled></select>
+    </div>
+  </fieldset>
 
   <button id="rowsBtn" onclick="openRowsList()" style="display:none" disabled>📋 Записи</button>
   <button id="waybillBtn" onclick="openWaybill()" style="display:none" disabled>🚗 Путевые</button>
@@ -898,7 +905,7 @@
   function applyFilterUI() {
     const showRec = authOk && profile.records;
     const mode = filterMode();
-    document.getElementById('filterBox').style.display = showRec ? '' : 'none';
+    document.getElementById('filterSet').style.display = showRec ? '' : 'none'; // рамка «Отбор записей»
     document.getElementById('execText').style.display = (showRec && mode !== 'tp') ? '' : 'none';   // поле исполнителя
     document.getElementById('listsBox').style.display = (showRec && mode !== 'exec') ? '' : 'none'; // списки РЭС / ПС и фидер / ТП
     updateNewTaskBtn();
